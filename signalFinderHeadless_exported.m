@@ -155,7 +155,7 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
         % "Thresh" -
         % "SignalTable"
 
-        version = "v1.3.2"
+        version = "v1.4.2"
 
         %%
         % v1.3 - reconfigured table construction for discrete mode to make
@@ -171,6 +171,16 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
         % exported filenames now include extension so a filename
         % that's only numbers doesn't get converted into a number value in
         % Excel
+        %
+        % v1.4.0 - implementation of 'headless' mode which doesn't save any
+        % waveform data during processing, which should remove memory
+        % consumption issues for large datasets
+        %
+        % v1.4.1 - bug fix for sensitivity auto detect when adding multiple
+        % files at once
+        %
+        % v1.4.2 - bug fix where filename was being added to output table
+        % as char array instead of string, which it does not like
         %%
 
 
@@ -1196,13 +1206,14 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
         end
         
         function PlotSelectedData(app, row)
-            if app.HeadlessMode
-                return
-            end
+            
             if strcmpi(app.AnalysisMode, "discrete")
-                WaveformPlot(app, row)
-                SpectrogramPlot(app, row)
-                PSDPlot(app, row)
+                if ~app.HeadlessMode
+                    WaveformPlot(app, row)
+                    SpectrogramPlot(app, row)
+                    PSDPlot(app, row)
+                end
+                
 
                 cols = ["OnsetString", "OffsetString", "VocalType", "Duration", ... 
                     "rms", "Peak", "spl90"];
@@ -1216,10 +1227,10 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
                 app.StatTable.RowName = rows;
 
             else
-                
-                ThirdOctaveLZeqPlot(app, row)
-                ThirdOctaveMSLPlot(app, row)
-                
+                if ~app.HeadlessMode
+                    ThirdOctaveLZeqPlot(app, row)
+                    ThirdOctaveMSLPlot(app, row)
+                end
                 cols = ["LZeq", "MSL", "sigRMS", "Clip"];
                 app.StatTable.Data = app.CoreTable.SignalTable{row}(:, cols);
                 rows = [app.CoreTable.SignalTable{row}.Band(:)];
@@ -1375,7 +1386,7 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
         % Button pushed function: AnalyzeButton
         function AnalyzeButtonPushed(app, event)
             if app.HeadlessMode
-                if IsEmpty(app.OutputPathField.Value)
+                if isempty(app.OutputPathField.Value)
                     warndlg("Output path empty")
                     return
                 end
@@ -1961,17 +1972,18 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
             CursorWait(app, 'off')
             UpdateWarning(app, 'Analysis Complete')
             app.AnalyzeButton.Enable = "on";
-            if ~app.HeadlessMode
-                % load data from row 1
-                app.FileListBox.Value = app.CoreTable.Filename{1};
-                CursorWait(app, 'on')
-                drawnow;
-                PlotSelectedData(app, 1);
-                HighlightInputRow(app, 1);
-                CursorWait(app, 'off')
-                app.FileListBox.Enable = "on";  % enable the file selection list after first run
-            else
+       
+            % load data from row 1
+            app.FileListBox.Value = app.CoreTable.Filename{1};
+            CursorWait(app, 'on')
+            drawnow;
+            PlotSelectedData(app, 1);
+            HighlightInputRow(app, 1);
+            CursorWait(app, 'off')
+            app.FileListBox.Enable = "on";  % enable the file selection list after first run
+            if app.HeadlessMode
                 app.SaveAllStatsButtonPushed()
+
             end
 
         end
@@ -2017,7 +2029,7 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
                 tempTable.Properties.VariableNames = colNames;
                 [~, filename, extension] = fileparts(app.CoreTable.Path{row});
                 tempFullFileName = [filename, extension];
-                filenameCol = repmat(filename, height(tempTable),1);  % create a column with the filename
+                filenameCol = string(repmat(filename, height(tempTable),1));  % create a column with the filename
                 tempTable = addvars(tempTable, filenameCol, 'Before', 1, 'NewVariableNames', "Filename");  % insert the filename into the table
                 
                 tempCell{row} = tempTable;
@@ -2065,7 +2077,7 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
                     tempTable.Properties.VariableNames = colNames;
                     [~, filename, extension] = fileparts(app.CoreTable.Path{i});
                     tempFullFileName = [filename, extension];
-                    filenameCol = repmat(filename, height(tempTable),1);  % create a column with the filename
+                    filenameCol = string(repmat(filename, height(tempTable),1));  % create a column with the filename
                     tempTable = addvars(tempTable, filenameCol, 'Before', 1, 'NewVariableNames', "Filename");  % insert the filename into the table
                     
                     tempCell{i} = tempTable;
@@ -2179,6 +2191,10 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
                                 app.CoreTable.Path(currRow) = fullfile(path,file{i});
                                 UpdateWav(app, currRow);
                                 UpdateFilenames(app,currRow);
+                                sens = DetectSensitivity(app, file{i});
+                                if ~isnan(sens)
+                                    app.CoreTable.SigSens(currRow) = sens;
+                                end
                                 if i<fileCount
                                     AddNewRow(app, currRow);
                                 end
@@ -2186,12 +2202,13 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
                         else
                             app.CoreTable.Path(indices(1)) = fullfile(path,file);
                             UpdateWav(app, indices(1))
-                            UpdateFilenames(app,indices(1));
+                            UpdateFilenames(app,indices(1))
+                            sens = DetectSensitivity(app, file);
+                            if ~isnan(sens)
+                                app.CoreTable.SigSens(indices(1)) = sens;
+                            end
                         end
-                        sens = DetectSensitivity(app, file);
-                        if ~isnan(sens)
-                            app.CoreTable.SigSens(indices(1)) = sens;
-                        end
+   
                         RefreshInputTable(app)
                         BlockOutput(app, true)
                         AnalyzeEnable(app)
@@ -3171,7 +3188,7 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
             % Create AnalysisSettingsGrid
             app.AnalysisSettingsGrid = uigridlayout(app.AnalysisSettingsPanel);
             app.AnalysisSettingsGrid.ColumnWidth = {'fit', 89, 105, '1x', 204, 203};
-            app.AnalysisSettingsGrid.RowHeight = {23, 23, 17, '1x'};
+            app.AnalysisSettingsGrid.RowHeight = {23, 23, 23, 'fit'};
             app.AnalysisSettingsGrid.ColumnSpacing = 8;
             app.AnalysisSettingsGrid.RowSpacing = 8;
             app.AnalysisSettingsGrid.Padding = [4 4 4 4];
@@ -3253,7 +3270,7 @@ classdef signalFinderHeadless_exported < matlab.apps.AppBase
             % Create AmbientSettingsGrid
             app.AmbientSettingsGrid = uigridlayout(app.AmbientSettingsPanel);
             app.AmbientSettingsGrid.ColumnWidth = {56, 75, 39};
-            app.AmbientSettingsGrid.RowHeight = {22, 22, 23};
+            app.AmbientSettingsGrid.RowHeight = {22, 22, '1x'};
             app.AmbientSettingsGrid.ColumnSpacing = 8;
             app.AmbientSettingsGrid.RowSpacing = 8;
             app.AmbientSettingsGrid.Padding = [8 8 8 8];
